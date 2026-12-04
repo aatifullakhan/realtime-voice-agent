@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Real-Time Voice Agent</title>
+<style>
+  :root {
+    --bg: #0b0d12; --panel: #12151c; --border: #232733;
+    --text: #e7e9ee; --muted: #8b92a3; --accent: #ff6b9d; --accent-2: #38d9a9; --danger: #ff5c7a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at 50% 0%, #22131c 0%, var(--bg) 60%);
+    color: var(--text); min-height: 100vh;
+  }
+  header { padding: 28px 32px 8px; border-bottom: 1px solid var(--border); text-align: center; }
+  header h1 { margin: 0 0 4px; font-size: 24px; } header h1 span { color: var(--accent); }
+  header p { margin: 0; color: var(--muted); font-size: 14px; }
+  a.api-link { color: var(--accent); text-decoration: none; font-size: 12px; }
+  .status-pill { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:3px 10px; border-radius:999px; background:#1b2030; color:var(--muted); }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--muted); }
+  .dot.ok { background: var(--accent-2); } .dot.err { background: var(--danger); }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 36px 24px 60px; text-align: center; }
+  .mic-btn {
+    width: 120px; height: 120px; border-radius: 50%; border: none; cursor: pointer;
+    background: radial-gradient(circle at 35% 30%, #ff9ac2, var(--accent) 70%);
+    box-shadow: 0 0 0 0 rgba(255,107,157,0.5);
+    font-size: 40px; color: #2b0617; transition: box-shadow 0.2s, transform 0.1s;
+  }
+  .mic-btn:active { transform: scale(0.96); }
+  .mic-btn.recording { animation: pulse 1.4s infinite; background: radial-gradient(circle at 35% 30%, #ff8585, var(--danger) 70%); }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(255,92,122,0.5); }
+    70% { box-shadow: 0 0 0 20px rgba(255,92,122,0); }
+    100% { box-shadow: 0 0 0 0 rgba(255,92,122,0); }
+  }
+  .mic-label { margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .panel { margin-top: 30px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; text-align: left; }
+  .panel h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .row { display: flex; gap: 10px; margin-bottom: 10px; }
+  .label-tag { font-size: 11px; padding: 2px 8px; border-radius: 6px; background: #1b2030; color: var(--accent); white-space: nowrap; height: fit-content; }
+  .row .text { font-size: 14px; line-height: 1.5; }
+  .empty { color: var(--muted); font-size: 13px; font-style: italic; }
+  #log { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #777f91; max-height: 140px; overflow-y: auto; margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .note { font-size: 12px; color: var(--muted); margin-top: 18px; line-height: 1.6; }
+  audio { width: 100%; margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Real-Time <span>Voice Agent</span></h1>
+  <p>Full-duplex mic → STT → agent → TTS pipeline, streamed live over WebSocket.
+    &nbsp;·&nbsp;<a class="api-link" id="apiLink" href="#" target="_blank">health check ↗</a>
+    &nbsp;<span id="healthPill" class="status-pill"><span class="dot"></span>checking…</span>
+  </p>
+</header>
+
+<div class="wrap">
+  <button class="mic-btn" id="micBtn">🎙️</button>
+  <div class="mic-label" id="micLabel">Click to connect &amp; start talking</div>
+
+  <div class="panel">
+    <h2>Conversation</h2>
+    <div class="row"><span class="label-tag">You said</span><span class="text" id="transcriptText">—</span></div>
+    <div class="row"><span class="label-tag">Agent</span><span class="text" id="replyText">—</span></div>
+    <audio id="replyAudio" controls style="display:none;"></audio>
+    <div id="log"><span class="empty">Connection log will appear here…</span></div>
+  </div>
+
+  <p class="note">
+    This runs the real browser-mic → PCM16 → WebSocket protocol the Raspberry Pi client uses (see
+    <code>scripts/pi_client.py</code> in the repo) — audio is resampled to 16kHz mono in-browser before streaming.
+    The backend itself runs in fake/offline mode on this free-tier deploy (no GPU for real Whisper/TTS), so transcripts
+    and replies are deterministic stand-ins rather than real speech recognition — the protocol and pipeline wiring are real.
+  </p>
+</div>
+
+<script>
+const API_BASE = "https://realtime-voice-agent-6lem.onrender.com";
+document.getElementById('apiLink').href = API_BASE + "/health";
+const WS_URL = API_BASE.replace("https://", "wss://").replace("http://", "ws://") + "/ws/audio";
+const TARGET_SAMPLE_RATE = 16000;
+
+const healthPill = document.getElementById('healthPill');
+async function checkHealth() {
+  try {
+    await (await fetch(API_BASE + "/health")).json();
+    healthPill.innerHTML = `<span class="dot ok"></span>online`;
+  } catch (e) {
+    healthPill.innerHTML = `<span class="dot err"></span>unreachable (cold start? wait ~30s)`;
+  }
+}
+checkHealth();
+setInterval(checkHealth, 20000);
+
+const logEl = document.getElementById('log');
+function log(msg) {
+  if (logEl.querySelector('.empty')) logEl.innerHTML = '';
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function downsampleBuffer(buffer, inputSampleRate, outputSampleRate) {
+  if (outputSampleRate === inputSampleRate) return buffer;
+  const ratio = inputSampleRate / outputSampleRate;
+  const newLength = Math.round(buffer.length / ratio);
+  const result = new Float32Array(newLength);
+  let offsetResult = 0, offsetBuffer = 0;
+  while (offsetResult < result.length) {
+    const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
+    let accum = 0, count = 0;
+    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) { accum += buffer[i]; count++; }
+    result[offsetResult] = count ? accum / count : 0;
+    offsetResult++;
+    offsetBuffer = nextOffsetBuffer;
+  }
+  return result;
+}
+
+function floatTo16BitPCM(input) {
+  const output = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    output[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  return output;
+}
+
+function pcm16ToFloat32(int16arr) {
+  const out = new Float32Array(int16arr.length);
+  for (let i = 0; i < int16arr.length; i++) out[i] = int16arr[i] / (int16arr[i] < 0 ? 0x8000 : 0x7FFF);
+  return out;
+}
+
+let audioCtx = null;
+let micStream = null;
+let sourceNode = null;
+let processorNode = null;
+let ws = null;
+let recording = false;
+let replyChunks = [];
+
+const micBtn = document.getElementById('micBtn');
+const micLabel = document.getElementById('micLabel');
+
+micBtn.onclick = async () => {
+  if (!recording) {
+    await startRecording();
+  } else {
+    stopAndSend();
+  }
+};
+
+async function startRecording() {
+  document.getElementById('transcriptText').textContent = '—';
+  document.getElementById('replyText').textContent = '—';
+  document.getElementById('replyAudio').style.display = 'none';
+  replyChunks = [];
+
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    log('Microphone permission denied: ' + e.message);
+    return;
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  sourceNode = audioCtx.createMediaStreamSource(micStream);
+  processorNode = audioCtx.createScriptProcessor(4096, 1, 1);
+
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = 'arraybuffer';
+
+  ws.onopen = () => {
+    log('WebSocket connected — recording…');
+    recording = true;
+    micBtn.classList.add('recording');
+    micLabel.textContent = 'Listening… click again to end your turn';
+
+    processorNode.onaudioprocess = (e) => {
+      if (!recording || ws.readyState !== WebSocket.OPEN) return;
+      const input = e.inputBuffer.getChannelData(0);
+      const downsampled = downsampleBuffer(input, audioCtx.sampleRate, TARGET_SAMPLE_RATE);
+      const pcm16 = floatTo16BitPCM(downsampled);
+      ws.send(pcm16.buffer);
+    };
+    sourceNode.connect(processorNode);
+    processorNode.connect(audioCtx.destination);
+  };
+
+  ws.onmessage = (evt) => {
+    if (typeof evt.data === 'string') {
+      if (evt.data.startsWith('TRANSCRIPT:')) {
+        document.getElementById('transcriptText').textContent = evt.data.slice('TRANSCRIPT:'.length);
+      } else if (evt.data.startsWith('REPLY_TEXT:')) {
+        document.getElementById('replyText').textContent = evt.data.slice('REPLY_TEXT:'.length);
+      } else if (evt.data === 'END_OF_REPLY') {
+        log('Reply complete.');
+        playReply();
+      } else if (evt.data === 'BARGE_IN') {
+        log('Barge-in detected — playback interrupted.');
+      } else {
+        log('msg: ' + evt.data);
+      }
+    } else {
+      replyChunks.push(new Int16Array(evt.data));
+    }
+  };
+
+  ws.onerror = () => log('WebSocket error.');
+  ws.onclose = () => {
+    log('WebSocket closed.');
+    recording = false;
+    micBtn.classList.remove('recording');
+    micLabel.textContent = 'Click to connect & start talking';
+  };
+}
+
+function stopAndSend() {
+  recording = false;
+  micBtn.classList.remove('recording');
+  micLabel.textContent = 'Processing your turn…';
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send('END_OF_UTTERANCE');
+    log('Sent END_OF_UTTERANCE.');
+  }
+  if (sourceNode) sourceNode.disconnect();
+  if (processorNode) processorNode.disconnect();
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+}
+
+function playReply() {
+  if (!replyChunks.length) { micLabel.textContent = 'Click to connect & start talking'; return; }
+  const totalLen = replyChunks.reduce((n, c) => n + c.length, 0);
+  const combined = new Int16Array(totalLen);
+  let offset = 0;
+  for (const c of replyChunks) { combined.set(c, offset); offset += c.length; }
+  const floatData = pcm16ToFloat32(combined);
+
+  const playCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+  const buffer = playCtx.createBuffer(1, floatData.length, TARGET_SAMPLE_RATE);
+  buffer.copyToChannel(floatData, 0);
+  const src = playCtx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(playCtx.destination);
+  src.start();
+
+  // Also expose as a downloadable/playable <audio> element via a WAV blob.
+  const wavBlob = pcm16ToWavBlob(combined, TARGET_SAMPLE_RATE);
+  const audioEl = document.getElementById('replyAudio');
+  audioEl.src = URL.createObjectURL(wavBlob);
+  audioEl.style.display = 'block';
+
+  micLabel.textContent = 'Click to connect & start talking';
+}
+
+function pcm16ToWavBlob(int16arr, sampleRate) {
+  const buffer = new ArrayBuffer(44 + int16arr.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset, str) => { for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + int16arr.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, int16arr.length * 2, true);
+  let offset = 44;
+  for (let i = 0; i < int16arr.length; i++, offset += 2) view.setInt16(offset, int16arr[i], true);
+  return new Blob([view], { type: 'audio/wav' });
+}
+</script>
+
+</body>
+</html>

@@ -16,6 +16,7 @@ audio in real-time instead of a pre-recorded file.
 from __future__ import annotations
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.pipeline import VoicePipeline
 
@@ -23,6 +24,14 @@ app = FastAPI(
     title="Real-Time Voice Agent",
     description="Streaming mic -> STT -> agent -> TTS -> speaker voice pipeline.",
     version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

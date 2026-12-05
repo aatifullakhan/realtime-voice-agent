@@ -4,6 +4,16 @@ A full-duplex voice pipeline — **mic → STT → agent → TTS → speaker** �
 built for low-latency, barge-in-capable conversations on embedded hardware
 (e.g. a Raspberry Pi), with the heavy inference running server-side.
 
+## Live demo
+
+- **Frontend:** https://aatifullakhan.github.io/realtime-voice-agent/frontend/
+- **API docs:** https://realtime-voice-agent-6lem.onrender.com/docs
+
+> Hosted on Render's free tier. STT and TTS run in fake/offline mode here
+> (see "Status" below for why) but the agent's reply generation is real —
+> it's backed by Groq (`GROQ_API_KEY`), so the text your transcript gets
+> turned into is a genuine LLM response, not scripted.
+
 ## Architecture
 
 ```
@@ -12,7 +22,7 @@ built for low-latency, barge-in-capable conversations on embedded hardware
  │ mic  --streaming-->      │ ───────────> │ VAD (barge-in detection)  │
  │                          │              │ faster-whisper STT        │
  │ speaker <--streaming--   │ <─────────── │ agent reply generation    │
- └──────────────────────────┘              │ streaming TTS synthesis   │
+ └───────────────────────────┘              │ streaming TTS synthesis   │
                                             └───────────────────────────┘
 ```
 
@@ -23,6 +33,11 @@ built for low-latency, barge-in-capable conversations on embedded hardware
 - **`app/stt.py`** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
   wrapper (CPU/int8 by default, so it runs on a Pi). Supports a fake
   offline mode for tests/CI.
+- **`app/agent.py`** — turns a transcript into a reply. Uses `ChatGroq`
+  when `GROQ_API_KEY` is set (free tier, fast), `ChatOpenAI` when
+  `OPENAI_API_KEY` is set, otherwise a tiny scripted responder. This runs
+  independently of `VOICE_AGENT_FAKE_MODE` below — text generation is cheap
+  and doesn't need the resource trade-offs STT/TTS do.
 - **`app/tts.py`** — a pluggable `Synthesizer` interface; ships with a
   deterministic offline `ToneSynthesizer` so the streaming/playback and
   barge-in logic can be fully tested without a real TTS engine. Swap in a
@@ -40,6 +55,7 @@ built for low-latency, barge-in-capable conversations on embedded hardware
 ```bash
 pip install -r requirements.txt
 export VOICE_AGENT_FAKE_MODE=1   # skip loading the real Whisper model
+export GROQ_API_KEY=gsk_...      # optional — real LLM replies instead of scripted
 uvicorn app.main:app --reload
 ```
 
@@ -74,6 +90,8 @@ TTS run in fake mode) — no microphone, speaker, or model download needed.
 ## Status
 
 In progress — this repo currently covers the full streaming/barge-in
-pipeline end to end in fake/offline mode; swapping in the real Whisper
-model and a production TTS engine is the next step before deploying to a
-physical Pi.
+pipeline end to end, with real LLM-backed reply generation (via Groq).
+STT and TTS still run in fake/offline mode on the free-tier deploy, since
+loading real Whisper and a production TTS engine needs more CPU/RAM than a
+free 512MB instance comfortably offers. Swapping those in is the next step
+before deploying to a physical Pi.

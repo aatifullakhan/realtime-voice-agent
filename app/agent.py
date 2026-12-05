@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import os
 
-from app.config import FAKE_MODE
-
 def _scripted_reply(transcript: str) -> str:
     text = transcript.lower()
     if "time" in text:
@@ -23,9 +21,11 @@ def _scripted_reply(transcript: str) -> str:
     return f"You said: {transcript}"
 
 def reply_to(transcript: str) -> str:
-    if FAKE_MODE:
-        return _scripted_reply(transcript)
-
+    # Note: FAKE_MODE (VOICE_AGENT_FAKE_MODE) only governs STT/TTS, which
+    # need a real model download and more CPU/RAM than this free-tier
+    # instance wants to spend. Text generation is cheap (just a network
+    # call), so it uses a real key whenever one is configured, regardless
+    # of FAKE_MODE.
     if os.getenv("GROQ_API_KEY"):
         from langchain_groq import ChatGroq
 

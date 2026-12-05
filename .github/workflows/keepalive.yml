@@ -1,0 +1,14 @@
+name: Keep Render service warm
+
+on:
+  schedule:
+    # Every 10 minutes - Render's free tier spins down after ~15 min idle
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        run: curl -fsS --max-time 20 https://realtime-voice-agent-6lem.onrender.com/health || echo "Ping failed (service may be cold-starting) - not failing the job"
